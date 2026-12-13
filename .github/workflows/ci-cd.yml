@@ -1,0 +1,57 @@
+name: Build, Push, and Deploy Polyglot Stack
+
+on:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set short SHA tag
+        id: meta
+        run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push images
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+        run: |
+          for svc in frontend dotnet-api go-api nginx; do
+            docker build -t "${DOCKERHUB_USER}/${svc}:latest" -t "${DOCKERHUB_USER}/${svc}:${SHORT_SHA}" "./${svc}"
+            docker push "${DOCKERHUB_USER}/${svc}:latest"
+            docker push "${DOCKERHUB_USER}/${svc}:${SHORT_SHA}"
+          done
+
+  deploy:
+    needs: build-and-push
+    runs-on: [ self-hosted, Linux ]
+    steps:
+      - name: Checkout latest code
+        uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub on runner
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Pull latest images and redeploy stack
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          for svc in frontend dotnet-api go-api nginx; do
+            docker pull "${DOCKERHUB_USER}/${svc}:latest"
+          done
+          cd ~/cscu-project3
+          docker compose up -d --remove-orphans
+          docker compose ps
